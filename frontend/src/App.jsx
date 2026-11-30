@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertDispatchButton } from "./components/AlertDispatchButton";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || window.location.origin;
 
@@ -41,35 +42,38 @@ export default function App() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [selectedServiceName, setSelectedServiceName] = useState(null);
 
-  const fetchData = useCallback(async (signal) => {
-    setLoading(true);
-    setError("");
-    try {
-      const [statusRes, histRes] = await Promise.all([
-        fetch(`${API_BASE}/api/status?window=${windowDays}&offline=${offline}`, { signal }),
-        fetch(`${API_BASE}/api/history?limit=25`, { signal }),
-      ]);
-      if (!statusRes.ok) {
-        throw new Error(`Status endpoint returned ${statusRes.status}`);
-      }
-      const statusData = await statusRes.json();
-      setReport(statusData);
-      setLastCheckedAt(new Date());
+  const fetchData = useCallback(
+    async (signal) => {
+      setLoading(true);
+      setError("");
+      try {
+        const [statusRes, histRes] = await Promise.all([
+          fetch(`${API_BASE}/api/status?window=${windowDays}&offline=${offline}`, { signal }),
+          fetch(`${API_BASE}/api/history?limit=25`, { signal }),
+        ]);
+        if (!statusRes.ok) {
+          throw new Error(`Status endpoint returned ${statusRes.status}`);
+        }
+        const statusData = await statusRes.json();
+        setReport(statusData);
+        setLastCheckedAt(new Date());
 
-      if (histRes.ok) {
-        const histData = await histRes.json();
-        setHistoryItems(histData.items || []);
+        if (histRes.ok) {
+          const histData = await histRes.json();
+          setHistoryItems(histData.items || []);
+        }
+      } catch (err) {
+        if (err.name !== "AbortError") {
+          setError(err.message || "Failed to reach backend");
+        }
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      if (err.name !== "AbortError") {
-        setError(err.message || "Failed to reach backend");
-      }
-    } finally {
-      if (!signal?.aborted) {
-        setLoading(false);
-      }
-    }
-  }, [windowDays, offline]);
+    },
+    [windowDays, offline]
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -145,7 +149,15 @@ export default function App() {
   const scoreColor = score >= 80 ? "#22C55E" : score >= 55 ? "#F59E0B" : "#EF4444";
 
   return (
-    <div style={{ display: "flex", minHeight: "100vh", background: "#090B10", color: "#E5E7EB", fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif" }}>
+    <div
+      style={{
+        display: "flex",
+        minHeight: "100vh",
+        background: "#090B10",
+        color: "#E5E7EB",
+        fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif",
+      }}
+    >
       <aside
         style={{
           width: sidebarOpen ? 240 : 72,
@@ -158,7 +170,15 @@ export default function App() {
           flexShrink: 0,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 6px 18px", borderBottom: "1px solid #252B36" }}>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            padding: "0 6px 18px",
+            borderBottom: "1px solid #252B36",
+          }}
+        >
           <div style={{ display: "flex", alignItems: "center", gap: 10, overflow: "hidden" }}>
             <span style={{ width: 10, height: 10, borderRadius: "50%", background: "#668BFF", flexShrink: 0 }} />
             {sidebarOpen && (
@@ -170,7 +190,15 @@ export default function App() {
           </div>
           <button
             onClick={() => setSidebarOpen((v) => !v)}
-            style={{ background: "transparent", color: "#8993A4", border: "1px solid #252B36", borderRadius: 6, padding: "4px 8px", cursor: "pointer", fontSize: 12 }}
+            style={{
+              background: "transparent",
+              color: "#8993A4",
+              border: "1px solid #252B36",
+              borderRadius: 6,
+              padding: "4px 8px",
+              cursor: "pointer",
+              fontSize: 12,
+            }}
           >
             {sidebarOpen ? "←" : "→"}
           </button>
@@ -198,8 +226,20 @@ export default function App() {
                   fontWeight: active ? 600 : 400,
                 }}
               >
-                <span style={{ width: 6, height: 6, borderRadius: 2, background: active ? "#668BFF" : "#3B4354", flexShrink: 0 }} />
-                {sidebarOpen && <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{item.label}</span>}
+                <span
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: 2,
+                    background: active ? "#668BFF" : "#3B4354",
+                    flexShrink: 0,
+                  }}
+                />
+                {sidebarOpen && (
+                  <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {item.label}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -209,10 +249,10 @@ export default function App() {
       <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
         <header
           style={{
-            height: 64,
+            minHeight: 64,
             background: "#11151D",
             borderBottom: "1px solid #252B36",
-            padding: "0 24px",
+            padding: "10px 24px",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
@@ -223,15 +263,23 @@ export default function App() {
           <div>
             <div style={{ fontSize: 16, fontWeight: 600 }}>{NAV_ITEMS.find((n) => n.id === activeTab)?.label}</div>
             <div style={{ fontSize: 12, color: "#8993A4" }}>
-              {lastCheckedAt ? `Checked ${lastCheckedAt.toLocaleTimeString()}` : "Awaiting check"} · As of {report?.as_of || "-"} · {offline ? "Offline" : "Live"}
+              {lastCheckedAt ? `Checked ${lastCheckedAt.toLocaleTimeString()}` : "Awaiting check"} · As of{" "}
+              {report?.as_of || "-"} · {offline ? "Offline" : "Live"}
             </div>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
             <select
               value={windowDays}
               onChange={(e) => setWindowDays(Number(e.target.value))}
-              style={{ background: "#090B10", color: "#E5E7EB", border: "1px solid #252B36", borderRadius: 6, padding: "6px 10px", fontSize: 12 }}
+              style={{
+                background: "#090B10",
+                color: "#E5E7EB",
+                border: "1px solid #252B36",
+                borderRadius: 6,
+                padding: "6px 10px",
+                fontSize: 12,
+              }}
             >
               <option value={7}>7d window</option>
               <option value={14}>14d window</option>
@@ -240,25 +288,68 @@ export default function App() {
             </select>
             <button
               onClick={() => fetchData()}
-              style={{ background: "#668BFF", color: "#090B10", border: "none", borderRadius: 6, padding: "6px 12px", fontSize: 12, fontWeight: 600, cursor: "pointer" }}
+              style={{
+                background: "#668BFF",
+                color: "#090B10",
+                border: "none",
+                borderRadius: 6,
+                padding: "6px 12px",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
             >
               Run Checks
             </button>
             <button
               onClick={exportJsonReport}
               disabled={!report}
-              style={{ background: "#090B10", color: "#E5E7EB", border: "1px solid #252B36", borderRadius: 6, padding: "6px 12px", fontSize: 12, cursor: "pointer" }}
+              style={{
+                background: "#090B10",
+                color: "#E5E7EB",
+                border: "1px solid #252B36",
+                borderRadius: 6,
+                padding: "6px 12px",
+                fontSize: 12,
+                cursor: "pointer",
+              }}
             >
               Export JSON
             </button>
+            <AlertDispatchButton apiBase={API_BASE} windowDays={windowDays} offline={offline} compact />
           </div>
         </header>
 
         <main style={{ padding: 24, maxWidth: 1240, width: "100%", margin: "0 auto", boxSizing: "border-box" }}>
           {error && (
-            <div style={{ marginBottom: 18, padding: 14, background: "rgba(239,68,68,0.12)", border: "1px solid #EF4444", borderRadius: 8, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-              <span style={{ fontSize: 13, color: "#FCA5A5" }}>Connection error: {error} ({API_BASE})</span>
-              <button onClick={() => fetchData()} style={{ background: "#EF4444", color: "#fff", border: "none", borderRadius: 6, padding: "5px 10px", fontSize: 12, cursor: "pointer" }}>
+            <div
+              style={{
+                marginBottom: 18,
+                padding: 14,
+                background: "rgba(239,68,68,0.12)",
+                border: "1px solid #EF4444",
+                borderRadius: 8,
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 12,
+              }}
+            >
+              <span style={{ fontSize: 13, color: "#FCA5A5" }}>
+                Connection error: {error} ({API_BASE})
+              </span>
+              <button
+                onClick={() => fetchData()}
+                style={{
+                  background: "#EF4444",
+                  color: "#fff",
+                  border: "none",
+                  borderRadius: 6,
+                  padding: "5px 10px",
+                  fontSize: 12,
+                  cursor: "pointer",
+                }}
+              >
                 Retry
               </button>
             </div>
@@ -267,7 +358,10 @@ export default function App() {
           {loading && !report && (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 14 }}>
               {[1, 2, 3, 4, 5].map((n) => (
-                <div key={n} style={{ height: 96, background: "#11151D", border: "1px solid #252B36", borderRadius: 8 }} />
+                <div
+                  key={n}
+                  style={{ height: 96, background: "#11151D", border: "1px solid #252B36", borderRadius: 8 }}
+                />
               ))}
             </div>
           )}
@@ -276,20 +370,55 @@ export default function App() {
             <>
               <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 14 }}>
                 <KpiCard label="DEADLINE HEALTH" value={`${score}/100`} sub="Deadline readiness index" accent={scoreColor} />
-                <KpiCard label="TOTAL RESOURCES" value={counts.total} sub={`Across ${counts.servicesCount} services`} accent="#668BFF" />
-                <KpiCard label="SERVICES AT RISK" value={report.services_at_risk_count} sub={`${report.deadlines_in_window_count} in ${report.window_days}d`} accent="#F59E0B" />
+                <KpiCard
+                  label="TOTAL RESOURCES"
+                  value={counts.total}
+                  sub={`Across ${counts.servicesCount} services`}
+                  accent="#668BFF"
+                />
+                <KpiCard
+                  label="SERVICES AT RISK"
+                  value={report.services_at_risk_count}
+                  sub={`${report.deadlines_in_window_count} in ${report.window_days}d`}
+                  accent="#F59E0B"
+                />
                 <KpiCard label="HEALTHY" value={counts.healthy} sub="Within threshold" accent="#22C55E" />
-                <KpiCard label="NEEDS ATTENTION" value={counts.attention + counts.expired} sub={`${counts.expired} expired · ${counts.attention} active`} accent="#EF4444" />
+                <KpiCard
+                  label="NEEDS ATTENTION"
+                  value={counts.attention + counts.expired}
+                  sub={`${counts.expired} expired · ${counts.attention} active`}
+                  accent="#EF4444"
+                />
               </section>
 
-              <section style={{ marginTop: 18, background: "#11151D", border: "1px solid #252B36", borderRadius: 8, padding: 16 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+              <section
+                style={{
+                  marginTop: 18,
+                  background: "#11151D",
+                  border: "1px solid #252B36",
+                  borderRadius: 8,
+                  padding: 16,
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    marginBottom: 12,
+                  }}
+                >
                   <strong style={{ fontSize: 14 }}>Category Health &amp; Scoring Basis</strong>
                   <span style={{ fontSize: 11, color: "#8993A4" }}>{report.health_formula}</span>
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 10 }}>
                   {(report.health_breakdown || []).map((cat) => (
-                    <div key={cat.category} style={{ background: "#090B10", border: "1px solid #252B36", borderRadius: 6, padding: 12 }}>
+                    <div
+                      key={cat.category}
+                      style={{ background: "#090B10", border: "1px solid #252B36", borderRadius: 6, padding: 12 }}
+                    >
                       <div style={{ fontSize: 12, color: "#8993A4" }}>{cat.label}</div>
                       <div style={{ fontSize: 15, fontWeight: 600, marginTop: 4 }}>{cat.state}</div>
                       <div style={{ fontSize: 11, color: "#8993A4", marginTop: 2 }}>
@@ -300,8 +429,18 @@ export default function App() {
                 </div>
               </section>
 
-              <section style={{ marginTop: 18, background: "#11151D", border: "1px solid #252B36", borderRadius: 8, padding: 18 }}>
-                <h2 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 600 }}>Priority Deadlines, Impact &amp; Renewal Actions</h2>
+              <section
+                style={{
+                  marginTop: 18,
+                  background: "#11151D",
+                  border: "1px solid #252B36",
+                  borderRadius: 8,
+                  padding: 18,
+                }}
+              >
+                <h2 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 600 }}>
+                  Priority Deadlines, Impact &amp; Renewal Actions
+                </h2>
                 <div style={{ display: "grid", gap: 10 }}>
                   {impacts.map((item) => {
                     const badge = STATUS_STYLE[item.status] || STATUS_STYLE.ok;
@@ -372,9 +511,28 @@ export default function App() {
                   placeholder="Search resource, owner, or action..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  style={{ background: "#090B10", color: "#E5E7EB", border: "1px solid #252B36", borderRadius: 6, padding: "7px 11px", fontSize: 13, minWidth: 230 }}
+                  style={{
+                    background: "#090B10",
+                    color: "#E5E7EB",
+                    border: "1px solid #252B36",
+                    borderRadius: 6,
+                    padding: "7px 11px",
+                    fontSize: 13,
+                    minWidth: 230,
+                  }}
                 />
-                <select value={kindFilter} onChange={(e) => setKindFilter(e.target.value)} style={{ background: "#090B10", color: "#E5E7EB", border: "1px solid #252B36", borderRadius: 6, padding: "7px 10px", fontSize: 12 }}>
+                <select
+                  value={kindFilter}
+                  onChange={(e) => setKindFilter(e.target.value)}
+                  style={{
+                    background: "#090B10",
+                    color: "#E5E7EB",
+                    border: "1px solid #252B36",
+                    borderRadius: 6,
+                    padding: "7px 10px",
+                    fontSize: 12,
+                  }}
+                >
                   <option value="all">All types</option>
                   <option value="tls_cert">tls_cert</option>
                   <option value="domain">domain</option>
@@ -382,7 +540,18 @@ export default function App() {
                   <option value="token">token</option>
                   <option value="trial">trial</option>
                 </select>
-                <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ background: "#090B10", color: "#E5E7EB", border: "1px solid #252B36", borderRadius: 6, padding: "7px 10px", fontSize: 12 }}>
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  style={{
+                    background: "#090B10",
+                    color: "#E5E7EB",
+                    border: "1px solid #252B36",
+                    borderRadius: 6,
+                    padding: "7px 10px",
+                    fontSize: 12,
+                  }}
+                >
                   <option value="all">All statuses</option>
                   <option value="expired">expired</option>
                   <option value="critical">critical</option>
@@ -411,10 +580,23 @@ export default function App() {
                         <tr key={item.resource_id} style={{ borderBottom: "1px solid #1B202B" }}>
                           <td style={{ padding: "10px 8px", fontWeight: 600 }}>{item.resource_id}</td>
                           <td style={{ padding: "10px 8px", color: "#8993A4" }}>{item.kind}</td>
-                          <td style={{ padding: "10px 8px", textTransform: "uppercase", fontSize: 11 }}>{item.severity}</td>
-                          <td style={{ padding: "10px 8px" }}>{item.days_remaining !== null ? `${item.days_remaining}d` : "n/a"}</td>
+                          <td style={{ padding: "10px 8px", textTransform: "uppercase", fontSize: 11 }}>
+                            {item.severity}
+                          </td>
                           <td style={{ padding: "10px 8px" }}>
-                            <span style={{ padding: "2px 8px", borderRadius: 999, fontSize: 11, background: badge.bg, border: `1px solid ${badge.border}`, color: badge.color }}>
+                            {item.days_remaining !== null ? `${item.days_remaining}d` : "n/a"}
+                          </td>
+                          <td style={{ padding: "10px 8px" }}>
+                            <span
+                              style={{
+                                padding: "2px 8px",
+                                borderRadius: 999,
+                                fontSize: 11,
+                                background: badge.bg,
+                                border: `1px solid ${badge.border}`,
+                                color: badge.color,
+                              }}
+                            >
                               {badge.label}
                             </span>
                           </td>
@@ -448,13 +630,23 @@ export default function App() {
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                       <strong style={{ fontSize: 15 }}>{svc.name}</strong>
-                      <span style={{ fontSize: 11, color: "#668BFF", textTransform: "uppercase" }}>{svc.criticality}</span>
+                      <span style={{ fontSize: 11, color: "#668BFF", textTransform: "uppercase" }}>
+                        {svc.criticality}
+                      </span>
                     </div>
                     <div style={{ marginTop: 12, display: "grid", gap: 8 }}>
                       {svc.deps.map((d) => {
                         const badge = STATUS_STYLE[d.status] || STATUS_STYLE.ok;
                         return (
-                          <div key={d.resource_id} style={{ background: "#090B10", border: "1px solid #252B36", borderRadius: 6, padding: 10 }}>
+                          <div
+                            key={d.resource_id}
+                            style={{
+                              background: "#090B10",
+                              border: "1px solid #252B36",
+                              borderRadius: 6,
+                              padding: 10,
+                            }}
+                          >
                             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
                               <span style={{ fontWeight: 600 }}>{d.resource_id}</span>
                               <span style={{ color: badge.color }}>{badge.label}</span>
@@ -475,9 +667,24 @@ export default function App() {
               <h2 style={{ margin: "0 0 12px", fontSize: 15 }}>Upcoming Expiry &amp; Rotation Timeline</h2>
               <div style={{ display: "grid", gap: 10 }}>
                 {impacts.map((item) => (
-                  <div key={item.resource_id} style={{ display: "flex", justifyContent: "space-between", background: "#090B10", border: "1px solid #252B36", borderRadius: 6, padding: 12, fontSize: 13 }}>
-                    <span><strong>{item.expires_on || "Pending probe"}</strong> — {item.resource_id} ({item.kind})</span>
-                    <span style={{ color: "#8993A4" }}>{item.days_remaining !== null ? `${item.days_remaining} days` : "Offline"}</span>
+                  <div
+                    key={item.resource_id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      background: "#090B10",
+                      border: "1px solid #252B36",
+                      borderRadius: 6,
+                      padding: 12,
+                      fontSize: 13,
+                    }}
+                  >
+                    <span>
+                      <strong>{item.expires_on || "Pending probe"}</strong> — {item.resource_id} ({item.kind})
+                    </span>
+                    <span style={{ color: "#8993A4" }}>
+                      {item.days_remaining !== null ? `${item.days_remaining} days` : "Offline"}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -488,15 +695,27 @@ export default function App() {
             <section style={{ background: "#11151D", border: "1px solid #252B36", borderRadius: 8, padding: 18 }}>
               <h2 style={{ margin: "0 0 8px", fontSize: 15 }}>Alert Cadence &amp; Supported Channels</h2>
               <p style={{ margin: "0 0 14px", fontSize: 13, color: "#8993A4" }}>
-                Triggers at 30, 14, 7, and 1 day(s) remaining or when expired. Backend notifier supports Slack, Microsoft Teams, Telegram, Discord, and SMTP Email.
+                Triggers at 30, 14, 7, and 1 day(s) remaining or when expired. Backend notifier supports Slack,
+                Microsoft Teams, Telegram, Discord, and SMTP Email.
               </p>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12 }}>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+                  gap: 12,
+                  marginBottom: 16,
+                }}
+              >
                 {["Slack Webhook", "Microsoft Teams", "Telegram Bot", "Discord Webhook", "SMTP Email"].map((ch) => (
-                  <div key={ch} style={{ background: "#090B10", border: "1px solid #252B36", borderRadius: 6, padding: 12, fontSize: 13 }}>
+                  <div
+                    key={ch}
+                    style={{ background: "#090B10", border: "1px solid #252B36", borderRadius: 6, padding: 12, fontSize: 13 }}
+                  >
                     <strong>{ch}</strong>
                   </div>
                 ))}
               </div>
+              <AlertDispatchButton apiBase={API_BASE} windowDays={windowDays} offline={offline} />
             </section>
           )}
 
@@ -505,13 +724,18 @@ export default function App() {
               <h2 style={{ margin: "0 0 12px", fontSize: 15 }}>DuckDB Snapshot History</h2>
               {historyItems.length === 0 ? (
                 <p style={{ margin: 0, fontSize: 13, color: "#8993A4" }}>
-                  No snapshots recorded yet. Run <code>deadline-map status --db snapshots.duckdb</code> and pass <code>--db</code> to <code>serve</code> to populate history.
+                  No snapshots recorded yet. Run <code>deadline-map status --db snapshots.duckdb</code> and pass{" "}
+                  <code>--db</code> to <code>serve</code> to populate history.
                 </p>
               ) : (
                 <div style={{ display: "grid", gap: 8, fontSize: 12 }}>
                   {historyItems.map((row, idx) => (
-                    <div key={idx} style={{ background: "#090B10", border: "1px solid #252B36", borderRadius: 6, padding: 10 }}>
-                      <strong>{row.resource_id}</strong> · {row.status} · {row.days_remaining ?? "n/a"}d · score {row.priority_score}
+                    <div
+                      key={idx}
+                      style={{ background: "#090B10", border: "1px solid #252B36", borderRadius: 6, padding: 10 }}
+                    >
+                      <strong>{row.resource_id}</strong> · {row.status} · {row.days_remaining ?? "n/a"}d · score{" "}
+                      {row.priority_score}
                     </div>
                   ))}
                 </div>
@@ -526,11 +750,27 @@ export default function App() {
                 {impacts.map((item) => (
                   <div key={item.resource_id}>
                     <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
-                      <span>{item.resource_id} ({item.affected_services.length} services)</span>
+                      <span>
+                        {item.resource_id} ({item.affected_services.length} services)
+                      </span>
                       <span style={{ color: "#668BFF" }}>{item.priority_score}</span>
                     </div>
-                    <div style={{ height: 8, background: "#090B10", borderRadius: 999, overflow: "hidden", border: "1px solid #252B36" }}>
-                      <div style={{ width: `${Math.min(100, item.priority_score)}%`, height: "100%", background: "#668BFF" }} />
+                    <div
+                      style={{
+                        height: 8,
+                        background: "#090B10",
+                        borderRadius: 999,
+                        overflow: "hidden",
+                        border: "1px solid #252B36",
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: `${Math.min(100, item.priority_score)}%`,
+                          height: "100%",
+                          background: "#668BFF",
+                        }}
+                      />
                     </div>
                   </div>
                 ))}
@@ -539,7 +779,16 @@ export default function App() {
           )}
 
           {report && activeTab === "settings" && (
-            <section style={{ background: "#11151D", border: "1px solid #252B36", borderRadius: 8, padding: 18, display: "grid", gap: 14 }}>
+            <section
+              style={{
+                background: "#11151D",
+                border: "1px solid #252B36",
+                borderRadius: 8,
+                padding: 18,
+                display: "grid",
+                gap: 14,
+              }}
+            >
               <h2 style={{ margin: "0 0 4px", fontSize: 15 }}>Runtime &amp; Probe Settings</h2>
               <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
                 <input type="checkbox" checked={offline} onChange={(e) => setOffline(e.target.checked)} />
