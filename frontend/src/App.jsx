@@ -1,607 +1,818 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertDispatchButton } from "./components/AlertDispatchButton";
+import "./styles/theme.css";
+import AlertDispatchButton from "./components/AlertDispatchButton";
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || window.location.origin;
-
-const NAV_ITEMS = [
+const TABS = [
   { id: "overview", label: "Overview" },
-  { id: "resources", label: "Resources" },
-  { id: "dependencies", label: "Dependencies" },
-  { id: "timeline", label: "Timeline" },
-  { id: "alerts", label: "Alerts" },
-  { id: "logs", label: "Activity Logs" },
-  { id: "analytics", label: "Analytics" },
-  { id: "settings", label: "Settings" },
+  { id: "deadlines", label: "Deadlines" },
+  { id: "graph", label: "Blast Radius" },
+  { id: "history", label: "History" },
+  { id: "alerts", label: "Alerts & Metrics" },
 ];
 
-const STATUS_STYLE = {
-  expired: { bg: "rgba(239,68,68,0.14)", border: "#EF4444", color: "#FCA5A5", label: "Expired" },
-  critical: { bg: "rgba(239,68,68,0.14)", border: "#EF4444", color: "#FCA5A5", label: "Critical" },
-  warning: { bg: "rgba(245,158,11,0.14)", border: "#F59E0B", color: "#FCD34D", label: "Warning" },
-  error: { bg: "rgba(239,68,68,0.14)", border: "#EF4444", color: "#FCA5A5", label: "Error" },
-  ok: { bg: "rgba(34,197,94,0.14)", border: "#22C55E", color: "#86EFAC", label: "Healthy" },
-};
+function normalizeStatus(status) {
+  return String(status || "unknown").toLowerCase();
+}
 
-function isActionableStatus(status) {
-  return status === "expired" || status === "critical" || status === "warning" || status === "error";
+function statusBadgeStyle(status) {
+  const s = normalizeStatus(status);
+  if (s === "expired" || s === "critical" || s === "error") {
+    return {
+      bg: "var(--crit-bg)",
+      text: "var(--crit-text)",
+      border: "var(--crit-border)",
+    };
+  }
+  if (s === "warning") {
+    return {
+      bg: "var(--warn-bg)",
+      text: "var(--warn-text)",
+      border: "var(--warn-border)",
+    };
+  }
+  return {
+    bg: "var(--ok-bg)",
+    text: "var(--ok-text)",
+    border: "var(--ok-border)",
+  };
+}
+
+function formatDays(days) {
+  if (days === null || days === undefined || Number.isNaN(Number(days))) return "—";
+  const n = Number(days);
+  if (n < 0) return `${Math.abs(n)}d overdue`;
+  if (n === 0) return "Today (0d)";
+  return `in ${n}d`;
 }
 
 export default function App() {
   const [activeTab, setActiveTab] = useState("overview");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [windowDays, setWindowDays] = useState(14);
-  const [offline, setOffline] = useState(true);
-  const [report, setReport] = useState(null);
-  const [historyItems, setHistoryItems] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [lastCheckedAt, setLastCheckedAt] = useState(null);
-
-  const [searchQuery, setSearchQuery] = useState("");
-  const [kindFilter, setKindFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [selectedServiceName, setSelectedServiceName] = useState(null);
-
-  const fetchData = useCallback(
-    async (signal) => {
-      setLoading(true);
-      setError("");
-      try {
-        const [statusRes, histRes] = await Promise.all([
-          fetch(`${API_BASE}/api/status?window=${windowDays}&offline=${offline}`, { signal }),
-          fetch(`${API_BASE}/api/history?limit=25`, { signal }),
-        ]);
-        if (!statusRes.ok) {
-          throw new Error(`Status endpoint returned ${statusRes.status}`);
-        }
-        const statusData = await statusRes.json();
-        setReport(statusData);
-        setLastCheckedAt(new Date());
-
-        if (histRes.ok) {
-          const histData = await histRes.json();
-          setHistoryItems(histData.items || []);
-        }
-      } catch (err) {
-        if (err.name !== "AbortError") {
-          setError(err.message || "Failed to reach backend");
-        }
-      } finally {
-        if (!signal?.aborted) {
-          setLoading(false);
-        }
-      }
-    },
-    [windowDays, offline]
-  );
+  const [offline, setOffline] = useState(() => {
+    try {
+      const saved = localStorage.getItem("deadline-map-offline");
+      if (saved === "true") return true;
+      if (saved === "false") return false;
+    } catch (_) {}
+    return true;
+  });
 
   useEffect(() => {
-    const controller = new AbortController();
-    fetchData(controller.signal);
-    return () => controller.abort();
-  }, [fetchData]);
+    try {
+      localStorage.setItem("deadline-map-offline", String(offline));
+    } catch (_) {}
+  }, [offline]);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
 
-  const impacts = report?.impacts || [];
+  const [statusData, setStatusData] = useState(null);
+  const [historyData, setHistoryData] = useState([]);
+  const [metricsText, setMetricsText] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [lastUpdated, setLastUpdated] = useState(null);
 
-  const counts = useMemo(() => {
-    let healthy = 0;
-    let attention = 0;
-    let expired = 0;
-    const services = new Set();
+  const loadDashboard = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const qs = new URLSearchParams({
+        window: String(windowDays),
+        offline: String(Boolean(offline)),
+      });
+      const [statusRes, historyRes, metricsRes] = await Promise.all([
+        fetch(`/api/status?${qs.toString()}`),
+        fetch("/api/history?limit=25"),
+        fetch("/metrics").catch(() => null),
+      ]);
 
-    for (const item of impacts) {
-      if (item.status === "expired") expired += 1;
-      else if (isActionableStatus(item.status)) attention += 1;
-      else healthy += 1;
-
-      for (const s of item.affected_services || []) {
-        services.add(s.service_name);
+      if (!statusRes.ok) {
+        throw new Error(`Status endpoint returned ${statusRes.status}`);
       }
+      const statusJson = await statusRes.json();
+      setStatusData(statusJson);
+
+      if (historyRes.ok) {
+        const histJson = await historyRes.json();
+        setHistoryData(
+          Array.isArray(histJson) ? histJson : histJson.snapshots || histJson.items || []
+        );
+      }
+
+      if (metricsRes && metricsRes.ok) {
+        setMetricsText(await metricsRes.text());
+      }
+
+      setLastUpdated(new Date().toLocaleTimeString());
+    } catch (err) {
+      setError(err?.message || "Unable to reach deadline-map backend");
+    } finally {
+      setLoading(false);
     }
-    return { total: impacts.length, servicesCount: services.size, healthy, attention, expired };
-  }, [impacts]);
+  }, [windowDays, offline]);
 
-  const filteredResources = useMemo(() => {
+  useEffect(() => {
+    loadDashboard();
+  }, [loadDashboard]);
+
+  const impacts = useMemo(() => {
+    if (!statusData) return [];
+    return Array.isArray(statusData.impacts)
+      ? statusData.impacts
+      : Array.isArray(statusData.deadlines)
+      ? statusData.deadlines
+      : [];
+  }, [statusData]);
+
+  const filteredImpacts = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return impacts.filter((item) => {
-      const matchesQuery =
-        !searchQuery.trim() ||
-        item.resource_id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        item.owner.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (item.renewal_hint || "").toLowerCase().includes(searchQuery.toLowerCase());
-      const matchesKind = kindFilter === "all" || item.kind === kindFilter;
-      const matchesStatus = statusFilter === "all" || item.status === statusFilter;
-      return matchesQuery && matchesKind && matchesStatus;
-    });
-  }, [impacts, searchQuery, kindFilter, statusFilter]);
+      const st = normalizeStatus(item.status);
+      if (statusFilter === "at_risk" && !["expired", "critical", "warning", "error"].includes(st)) {
+        return false;
+      } else if (statusFilter !== "all" && statusFilter !== "at_risk" && st !== statusFilter) {
+        return false;
+      }
 
-  const serviceGraph = useMemo(() => {
+      if (!q) return true;
+      const servicesStr = Array.isArray(item.affected_services)
+        ? item.affected_services.map((s) => `${s.service_name} ${s.impact}`).join(" ")
+        : "";
+      const hay = [
+        item.resource_id,
+        item.kind,
+        item.owner,
+        item.status,
+        item.severity,
+        item.renewal_hint,
+        servicesStr,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [impacts, search, statusFilter]);
+
+  const servicesSummary = useMemo(() => {
     const map = new Map();
     for (const item of impacts) {
-      for (const svc of item.affected_services || []) {
-        if (!map.has(svc.service_name)) {
-          map.set(svc.service_name, { name: svc.service_name, criticality: svc.criticality, deps: [] });
+      const list = Array.isArray(item.affected_services) ? item.affected_services : [];
+      for (const svc of list) {
+        const key = svc.service_name || "unknown-service";
+        if (!map.has(key)) {
+          map.set(key, {
+            name: key,
+            criticality: svc.criticality || "medium",
+            dependencies: [],
+          });
         }
-        map.get(svc.service_name).deps.push({
+        map.get(key).dependencies.push({
           resource_id: item.resource_id,
           kind: item.kind,
           status: item.status,
-          severity: item.severity,
           days_remaining: item.days_remaining,
+          priority_score: item.priority_score,
           impact: svc.impact,
+          renewal_hint: item.renewal_hint,
         });
       }
     }
     return Array.from(map.values());
   }, [impacts]);
 
-  const exportJsonReport = () => {
-    if (!report) return;
-    const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `deadline-map-${report.as_of || "report"}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const score = report?.health_score ?? 100;
-  const scoreColor = score >= 80 ? "#22C55E" : score >= 55 ? "#F59E0B" : "#EF4444";
+  const counts = useMemo(() => {
+    let criticalOrExpired = 0;
+    let warning = 0;
+    let healthy = 0;
+    for (const item of impacts) {
+      const s = normalizeStatus(item.status);
+      if (s === "expired" || s === "critical" || s === "error") criticalOrExpired += 1;
+      else if (s === "warning") warning += 1;
+      else healthy += 1;
+    }
+    return {
+      total: impacts.length,
+      criticalOrExpired,
+      warning,
+      healthy,
+      servicesAtRisk: statusData?.services_at_risk_count ?? 0,
+      inWindow: statusData?.deadlines_in_window_count ?? 0,
+      healthScore: statusData?.health_score ?? "—",
+    };
+  }, [impacts, statusData]);
 
   return (
-    <div
-      style={{
-        display: "flex",
-        minHeight: "100vh",
-        background: "#090B10",
-        color: "#E5E7EB",
-        fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif",
-      }}
-    >
-      <aside
+    <div style={{ minHeight: "100vh", width: "100%", display: "flex", flexDirection: "column" }}>
+      <header
         style={{
-          width: sidebarOpen ? 240 : 72,
-          background: "#11151D",
-          borderRight: "1px solid #252B36",
-          padding: "18px 12px",
-          display: "flex",
-          flexDirection: "column",
-          transition: "width 0.18s ease",
-          flexShrink: 0,
+          position: "sticky",
+          top: 0,
+          zIndex: 20,
+          background: "var(--bg-surface)",
+          borderBottom: "1px solid var(--border-subtle)",
         }}
       >
         <div
           style={{
+            width: "100%",
+            padding: "12px 32px",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            padding: "0 6px 18px",
-            borderBottom: "1px solid #252B36",
+            gap: 28,
+            flexWrap: "wrap",
+            borderBottom: "1px solid var(--border-subtle)",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 10, overflow: "hidden" }}>
-            <span style={{ width: 10, height: 10, borderRadius: "50%", background: "#668BFF", flexShrink: 0 }} />
-            {sidebarOpen && (
-              <div>
-                <div style={{ fontWeight: 700, fontSize: 15 }}>deadline-map</div>
-                <div style={{ fontSize: 11, color: "#8993A4", marginTop: 2 }}>Deadline Intelligence</div>
-              </div>
-            )}
-          </div>
-          <button
-            onClick={() => setSidebarOpen((v) => !v)}
-            style={{
-              background: "transparent",
-              color: "#8993A4",
-              border: "1px solid #252B36",
-              borderRadius: 6,
-              padding: "4px 8px",
-              cursor: "pointer",
-              fontSize: 12,
-            }}
-          >
-            {sidebarOpen ? "←" : "→"}
-          </button>
-        </div>
+          {/* Left: Brand & Telemetry */}
+          <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 320 }}>
+            <div
+              aria-hidden="true"
+              style={{
+                width: 36,
+                height: 36,
+                flexShrink: 0,
+                borderRadius: 9,
+                background: "var(--accent-soft)",
+                border: "1px solid var(--accent-border)",
+                display: "grid",
+                placeItems: "center",
+                color: "var(--accent)",
+              }}
+            >
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <circle cx="12" cy="12" r="8" />
+                <polyline points="12 7 12 12 15.5 14" />
+              </svg>
+            </div>
 
-        <nav style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 14 }}>
-          {NAV_ITEMS.map((item) => {
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => setActiveTab(item.id)}
+            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <span style={{ fontWeight: 700, fontSize: 16.5, letterSpacing: "-0.015em" }}>
+                  deadline-map
+                </span>
+                <span style={{ color: "var(--text-muted)", fontSize: 13 }}>/</span>
+                <span style={{ fontSize: 13, color: "var(--text-secondary)", fontWeight: 500 }}>
+                  Infrastructure Blast-Radius &amp; Expiry Monitor
+                </span>
+              </div>
+
+              <div
+                className="mono"
                 style={{
                   display: "flex",
                   alignItems: "center",
                   gap: 10,
-                  padding: "9px 10px",
-                  borderRadius: 7,
-                  border: active ? "1px solid rgba(102,139,255,0.4)" : "1px solid transparent",
-                  background: active ? "rgba(102,139,255,0.14)" : "transparent",
-                  color: active ? "#E5E7EB" : "#8993A4",
-                  cursor: "pointer",
-                  textAlign: "left",
-                  fontSize: 13,
-                  fontWeight: active ? 600 : 400,
+                  fontSize: 11.5,
+                  color: "var(--text-muted)",
+                  fontVariantNumeric: "tabular-nums",
                 }}
               >
                 <span
                   style={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: 2,
-                    background: active ? "#668BFF" : "#3B4354",
+                    width: 7,
+                    height: 7,
                     flexShrink: 0,
+                    borderRadius: "50%",
+                    background: error ? "var(--crit-text)" : "var(--ok-text)",
+                    display: "inline-block",
                   }}
                 />
-                {sidebarOpen && (
-                  <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                    {item.label}
-                  </span>
+                <span style={{ minWidth: 116 }}>
+                  {error ? "BACKEND DOWN" : "MONITOR ACTIVE"}
+                </span>
+                <span>·</span>
+                <span style={{ minWidth: 104 }}>
+                  {offline ? "MODE: OFFLINE" : "MODE: LIVE"}
+                </span>
+                {lastUpdated && (
+                  <>
+                    <span>·</span>
+                    <span
+                      style={{
+                        minWidth: 148,
+                        textAlign: "center",
+                        padding: "2px 8px",
+                        borderRadius: 6,
+                        background: "var(--accent-soft)",
+                        border: "1px solid var(--accent-border)",
+                        color: "var(--accent)",
+                        fontWeight: 600,
+                      }}
+                    >
+                      LAST SYNC {lastUpdated}
+                    </span>
+                  </>
                 )}
+              </div>
+            </div>
+          </div>
+
+          {/* Right: Spaced Controls */}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 14,
+              flexWrap: "wrap",
+              marginLeft: "auto",
+            }}
+          >
+            <div
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "6px 12px",
+                borderRadius: 8,
+                background: "var(--bg-elevated)",
+                border: "1px solid var(--border-subtle)",
+                fontSize: 12.5,
+                color: "var(--text-secondary)",
+              }}
+            >
+              <span>Lookahead</span>
+              <select
+                value={windowDays}
+                onChange={(e) => setWindowDays(Number(e.target.value))}
+                className="mono"
+                style={{
+                  minWidth: 74,
+                  background: "var(--bg-subtle)",
+                  color: "var(--text-primary)",
+                  border: "1px solid var(--border-subtle)",
+                  borderRadius: 6,
+                  padding: "3px 8px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                <option value={7}>7 days</option>
+                <option value={14}>14 days</option>
+                <option value={30}>30 days</option>
+                <option value={60}>60 days</option>
+              </select>
+            </div>
+
+            <label
+              style={{
+                minWidth: 138,
+                justifyContent: "center",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "6px 12px",
+                borderRadius: 8,
+                background: "var(--bg-elevated)",
+                border: "1px solid var(--border-subtle)",
+                fontSize: 12.5,
+                color: "var(--text-secondary)",
+                cursor: "pointer",
+                userSelect: "none",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={offline}
+                onChange={(e) => setOffline(e.target.checked)}
+                style={{ accentColor: "var(--accent)", cursor: "pointer" }}
+              />
+              <span>Offline Probes</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={loadDashboard}
+              style={{
+                minWidth: 96,
+                padding: "7px 14px",
+                borderRadius: 8,
+                border: "1px solid var(--border-strong)",
+                background: "var(--bg-elevated)",
+                color: "var(--text-primary)",
+                fontSize: 12.5,
+                fontWeight: 500,
+                cursor: "pointer",
+              }}
+            >
+              {loading ? "Syncing..." : "Sync Now"}
+            </button>
+
+            <div
+              style={{
+                width: 1,
+                height: 24,
+                background: "var(--border-subtle)",
+                margin: "0 2px",
+              }}
+            />
+
+            <AlertDispatchButton
+              compact
+              windowDays={windowDays}
+              offline={offline}
+              onDispatched={() => {
+                setActiveTab("alerts");
+                loadDashboard();
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Navigation Rail */}
+        <nav
+          aria-label="Primary sections"
+          style={{
+            width: "100%",
+            padding: "0 32px",
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            overflowX: "auto",
+          }}
+        >
+          {TABS.map((tab) => {
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                style={{
+                  padding: "11px 16px",
+                  border: "none",
+                  borderBottom: selected
+                    ? "2px solid var(--accent)"
+                    : "2px solid transparent",
+                  background: selected ? "var(--accent-soft)" : "transparent",
+                  color: selected ? "var(--text-primary)" : "var(--text-secondary)",
+                  fontWeight: selected ? 600 : 500,
+                  fontSize: 13,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                  borderTopLeftRadius: 6,
+                  borderTopRightRadius: 6,
+                }}
+              >
+                {tab.label}
               </button>
             );
           })}
         </nav>
-      </aside>
+      </header>
 
-      <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
-        <header
+      <main
+        style={{
+          flex: 1,
+          width: "100%",
+          padding: "24px 28px 44px",
+          display: "flex",
+          flexDirection: "column",
+          gap: 20,
+        }}
+      >
+        {error && (
+          <div
+            role="alert"
+            style={{
+              padding: "14px 16px",
+              borderRadius: 10,
+              background: "var(--crit-bg)",
+              border: "1px solid var(--crit-border)",
+              color: "var(--crit-text)",
+              fontSize: 13.5,
+            }}
+          >
+            <strong>Connection issue:</strong> {error}
+          </div>
+        )}
+
+        <section
           style={{
-            minHeight: 64,
-            background: "#11151D",
-            borderBottom: "1px solid #252B36",
-            padding: "10px 24px",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            flexWrap: "wrap",
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+            gap: 16,
           }}
         >
-          <div>
-            <div style={{ fontSize: 16, fontWeight: 600 }}>{NAV_ITEMS.find((n) => n.id === activeTab)?.label}</div>
-            <div style={{ fontSize: 12, color: "#8993A4" }}>
-              {lastCheckedAt ? `Checked ${lastCheckedAt.toLocaleTimeString()}` : "Awaiting check"} · As of{" "}
-              {report?.as_of || "-"} · {offline ? "Offline" : "Live"}
-            </div>
-          </div>
+          <KpiCard
+            label="Health Score"
+            value={counts.healthScore}
+            sub="Inventory resilience"
+            accent="var(--accent)"
+          />
+          <KpiCard
+            label="Urgent / Expired"
+            value={counts.criticalOrExpired}
+            sub="Critical or expired items"
+            accent="var(--crit-text)"
+          />
+          <KpiCard
+            label={`Due in ${windowDays}d Window`}
+            value={counts.inWindow}
+            sub={`${counts.servicesAtRisk} service(s) at risk`}
+            accent="var(--warn-text)"
+          />
+          <KpiCard
+            label="Tracked Deadlines"
+            value={counts.total}
+            sub={`${counts.healthy} healthy`}
+            accent="var(--ok-text)"
+          />
+        </section>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <select
-              value={windowDays}
-              onChange={(e) => setWindowDays(Number(e.target.value))}
-              style={{
-                background: "#090B10",
-                color: "#E5E7EB",
-                border: "1px solid #252B36",
-                borderRadius: 6,
-                padding: "6px 10px",
-                fontSize: 12,
-              }}
-            >
-              <option value={7}>7d window</option>
-              <option value={14}>14d window</option>
-              <option value={30}>30d window</option>
-              <option value={90}>90d window</option>
-            </select>
-            <button
-              onClick={() => fetchData()}
-              style={{
-                background: "#668BFF",
-                color: "#090B10",
-                border: "none",
-                borderRadius: 6,
-                padding: "6px 12px",
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
-            >
-              Run Checks
-            </button>
-            <button
-              onClick={exportJsonReport}
-              disabled={!report}
-              style={{
-                background: "#090B10",
-                color: "#E5E7EB",
-                border: "1px solid #252B36",
-                borderRadius: 6,
-                padding: "6px 12px",
-                fontSize: 12,
-                cursor: "pointer",
-              }}
-            >
-              Export JSON
-            </button>
-            <AlertDispatchButton apiBase={API_BASE} windowDays={windowDays} offline={offline} compact />
-          </div>
-        </header>
-
-        <main style={{ padding: 24, maxWidth: 1240, width: "100%", margin: "0 auto", boxSizing: "border-box" }}>
-          {error && (
-            <div
-              style={{
-                marginBottom: 18,
-                padding: 14,
-                background: "rgba(239,68,68,0.12)",
-                border: "1px solid #EF4444",
-                borderRadius: 8,
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 12,
-              }}
-            >
-              <span style={{ fontSize: 13, color: "#FCA5A5" }}>
-                Connection error: {error} ({API_BASE})
-              </span>
-              <button
-                onClick={() => fetchData()}
-                style={{
-                  background: "#EF4444",
-                  color: "#fff",
-                  border: "none",
-                  borderRadius: 6,
-                  padding: "5px 10px",
-                  fontSize: 12,
-                  cursor: "pointer",
-                }}
-              >
-                Retry
-              </button>
-            </div>
-          )}
-
-          {loading && !report && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 14 }}>
-              {[1, 2, 3, 4, 5].map((n) => (
-                <div
-                  key={n}
-                  style={{ height: 96, background: "#11151D", border: "1px solid #252B36", borderRadius: 8 }}
-                />
-              ))}
-            </div>
-          )}
-
-          {report && activeTab === "overview" && (
-            <>
-              <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 14 }}>
-                <KpiCard label="DEADLINE HEALTH" value={`${score}/100`} sub="Deadline readiness index" accent={scoreColor} />
-                <KpiCard
-                  label="TOTAL RESOURCES"
-                  value={counts.total}
-                  sub={`Across ${counts.servicesCount} services`}
-                  accent="#668BFF"
-                />
-                <KpiCard
-                  label="SERVICES AT RISK"
-                  value={report.services_at_risk_count}
-                  sub={`${report.deadlines_in_window_count} in ${report.window_days}d`}
-                  accent="#F59E0B"
-                />
-                <KpiCard label="HEALTHY" value={counts.healthy} sub="Within threshold" accent="#22C55E" />
-                <KpiCard
-                  label="NEEDS ATTENTION"
-                  value={counts.attention + counts.expired}
-                  sub={`${counts.expired} expired · ${counts.attention} active`}
-                  accent="#EF4444"
-                />
-              </section>
-
-              <section
-                style={{
-                  marginTop: 18,
-                  background: "#11151D",
-                  border: "1px solid #252B36",
-                  borderRadius: 8,
-                  padding: 16,
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    flexWrap: "wrap",
-                    gap: 8,
-                    marginBottom: 12,
-                  }}
-                >
-                  <strong style={{ fontSize: 14 }}>Category Health &amp; Scoring Basis</strong>
-                  <span style={{ fontSize: 11, color: "#8993A4" }}>{report.health_formula}</span>
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 10 }}>
-                  {(report.health_breakdown || []).map((cat) => (
-                    <div
-                      key={cat.category}
-                      style={{ background: "#090B10", border: "1px solid #252B36", borderRadius: 6, padding: 12 }}
-                    >
-                      <div style={{ fontSize: 12, color: "#8993A4" }}>{cat.label}</div>
-                      <div style={{ fontSize: 15, fontWeight: 600, marginTop: 4 }}>{cat.state}</div>
-                      <div style={{ fontSize: 11, color: "#8993A4", marginTop: 2 }}>
-                        {cat.issues} issue(s) of {cat.total} checked
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              <section
-                style={{
-                  marginTop: 18,
-                  background: "#11151D",
-                  border: "1px solid #252B36",
-                  borderRadius: 8,
-                  padding: 18,
-                }}
-              >
-                <h2 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 600 }}>
-                  Priority Deadlines, Impact &amp; Renewal Actions
-                </h2>
-                <div style={{ display: "grid", gap: 10 }}>
-                  {impacts.map((item) => {
-                    const badge = STATUS_STYLE[item.status] || STATUS_STYLE.ok;
+        {activeTab === "overview" && (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(420px, 1fr))",
+              gap: 18,
+            }}
+          >
+            <SurfaceCard title="Priority Deadlines" subtitle="Sorted by urgency and blast radius">
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {impacts.length === 0 ? (
+                  <EmptyState text="No deadlines found in inventory." />
+                ) : (
+                  impacts.slice(0, 6).map((item) => {
+                    const badge = statusBadgeStyle(item.status);
                     return (
                       <div
                         key={item.resource_id}
                         style={{
-                          background: "#090B10",
-                          border: "1px solid #252B36",
-                          borderRadius: 7,
                           padding: "12px 14px",
+                          borderRadius: 10,
+                          background: "var(--bg-subtle)",
+                          border: "1px solid var(--border-subtle)",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 6,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: 8,
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <span
+                              className="mono"
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 600,
+                                padding: "2px 7px",
+                                borderRadius: 6,
+                                background: badge.bg,
+                                color: badge.text,
+                                border: `1px solid ${badge.border}`,
+                              }}
+                            >
+                              {String(item.status || "").toUpperCase()}
+                            </span>
+                            <strong style={{ fontSize: 14 }}>{item.resource_id}</strong>
+                          </div>
+                          <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                            {formatDays(item.days_remaining)}
+                          </span>
+                        </div>
+
+                        <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+                          {item.kind} · Owner: {item.owner || "—"} · Priority:{" "}
+                          <span className="mono">{item.priority_score ?? "—"}</span>
+                        </div>
+
+                        {Array.isArray(item.affected_services) &&
+                          item.affected_services.length > 0 && (
+                            <div style={{ fontSize: 12.5 }}>
+                              <strong>Breaks:</strong>{" "}
+                              {item.affected_services
+                                .map((s) => `${s.service_name} (${s.impact})`)
+                                .join(", ")}
+                            </div>
+                          )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </SurfaceCard>
+
+            <SurfaceCard
+              title="Service Blast Radius"
+              subtitle="Dependent services and what fails on expiry"
+            >
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {servicesSummary.length === 0 ? (
+                  <EmptyState text="No mapped service dependencies in inventory." />
+                ) : (
+                  servicesSummary.map((svc) => (
+                    <div
+                      key={svc.name}
+                      style={{
+                        padding: "12px 14px",
+                        borderRadius: 10,
+                        background: "var(--bg-subtle)",
+                        border: "1px solid var(--border-subtle)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                      }}
+                    >
+                      <div
+                        style={{
                           display: "flex",
                           justifyContent: "space-between",
                           alignItems: "center",
-                          gap: 12,
-                          flexWrap: "wrap",
                         }}
                       >
-                        <div style={{ minWidth: 260, flex: 1 }}>
-                          <div style={{ fontWeight: 600, fontSize: 14 }}>
-                            {item.resource_id}{" "}
-                            <span style={{ color: "#8993A4", fontWeight: 400, fontSize: 12 }}>
-                              · {item.kind} · severity: {item.severity} · owner: {item.owner}
-                            </span>
-                          </div>
-                          <div style={{ fontSize: 12, color: "#8993A4", marginTop: 4 }}>
-                            Breaks:{" "}
-                            <span style={{ color: "#E5E7EB" }}>
-                              {item.affected_services.length > 0
-                                ? item.affected_services.map((s) => `${s.service_name} (${s.impact})`).join(", ")
-                                : "None"}
-                            </span>
-                          </div>
-                          <div style={{ fontSize: 12, color: "#668BFF", marginTop: 4 }}>
-                            Action: {item.renewal_hint}
-                          </div>
-                        </div>
-
-                        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                          <span style={{ fontSize: 12, color: "#8993A4" }}>Priority {item.priority_score}</span>
-                          <span
-                            style={{
-                              padding: "3px 9px",
-                              borderRadius: 999,
-                              fontSize: 11,
-                              fontWeight: 600,
-                              background: badge.bg,
-                              border: `1px solid ${badge.border}`,
-                              color: badge.color,
-                            }}
-                          >
-                            {badge.label} {item.days_remaining !== null ? `· ${item.days_remaining}d` : ""}
-                          </span>
-                        </div>
+                        <strong style={{ fontSize: 14 }}>{svc.name}</strong>
+                        <span
+                          className="mono"
+                          style={{
+                            fontSize: 11,
+                            padding: "2px 8px",
+                            borderRadius: 999,
+                            background: "var(--accent-soft)",
+                            color: "var(--accent)",
+                            border: "1px solid var(--accent-border)",
+                          }}
+                        >
+                          criticality: {svc.criticality}
+                        </span>
                       </div>
-                    );
-                  })}
-                </div>
-              </section>
-            </>
-          )}
+                      {svc.dependencies.map((dep, idx) => (
+                        <div
+                          key={`${svc.name}-${dep.resource_id}-${idx}`}
+                          style={{ fontSize: 12.5, color: "var(--text-secondary)" }}
+                        >
+                          <span className="mono" style={{ color: "var(--text-primary)" }}>
+                            {dep.resource_id}
+                          </span>{" "}
+                          ({formatDays(dep.days_remaining)}) — {dep.impact}
+                        </div>
+                      ))}
+                    </div>
+                  ))
+                )}
+              </div>
+            </SurfaceCard>
+          </div>
+        )}
 
-          {report && activeTab === "resources" && (
-            <section style={{ background: "#11151D", border: "1px solid #252B36", borderRadius: 8, padding: 18 }}>
-              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 14 }}>
-                <input
-                  type="text"
-                  placeholder="Search resource, owner, or action..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  style={{
-                    background: "#090B10",
-                    color: "#E5E7EB",
-                    border: "1px solid #252B36",
-                    borderRadius: 6,
-                    padding: "7px 11px",
-                    fontSize: 13,
-                    minWidth: 230,
-                  }}
-                />
-                <select
-                  value={kindFilter}
-                  onChange={(e) => setKindFilter(e.target.value)}
-                  style={{
-                    background: "#090B10",
-                    color: "#E5E7EB",
-                    border: "1px solid #252B36",
-                    borderRadius: 6,
-                    padding: "7px 10px",
-                    fontSize: 12,
-                  }}
-                >
-                  <option value="all">All types</option>
-                  <option value="tls_cert">tls_cert</option>
-                  <option value="domain">domain</option>
-                  <option value="runtime">runtime</option>
-                  <option value="token">token</option>
-                  <option value="trial">trial</option>
-                </select>
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  style={{
-                    background: "#090B10",
-                    color: "#E5E7EB",
-                    border: "1px solid #252B36",
-                    borderRadius: 6,
-                    padding: "7px 10px",
-                    fontSize: 12,
-                  }}
-                >
-                  <option value="all">All statuses</option>
-                  <option value="expired">expired</option>
-                  <option value="critical">critical</option>
-                  <option value="warning">warning</option>
-                  <option value="ok">ok</option>
-                  <option value="error">error</option>
-                </select>
+        {activeTab === "deadlines" && (
+          <SurfaceCard
+            title="All Tracked Deadlines"
+            subtitle="Filter by status or search resources, owners, and services"
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 12,
+                flexWrap: "wrap",
+                marginBottom: 14,
+              }}
+            >
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {[
+                  ["all", "All"],
+                  ["at_risk", "Needs Action"],
+                  ["expired", "Expired"],
+                  ["critical", "Critical"],
+                  ["warning", "Warning"],
+                  ["ok", "Healthy"],
+                ].map(([key, label]) => {
+                  const active = statusFilter === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setStatusFilter(key)}
+                      style={{
+                        padding: "6px 11px",
+                        borderRadius: 999,
+                        border: active
+                          ? "1px solid var(--accent-border)"
+                          : "1px solid var(--border-subtle)",
+                        background: active ? "var(--accent-soft)" : "var(--bg-subtle)",
+                        color: active ? "var(--accent)" : "var(--text-secondary)",
+                        fontSize: 12,
+                        fontWeight: active ? 600 : 500,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
               </div>
 
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search resource, owner, service..."
+                style={{
+                  minWidth: 260,
+                  padding: "8px 12px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border-strong)",
+                  background: "var(--bg-subtle)",
+                  color: "var(--text-primary)",
+                  fontSize: 13,
+                }}
+              />
+            </div>
+
+            {filteredImpacts.length === 0 ? (
+              <EmptyState text="No deadlines match the active filter." />
+            ) : (
               <div style={{ overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                <table
+                  style={{
+                    width: "100%",
+                    borderCollapse: "collapse",
+                    fontSize: 13,
+                    textAlign: "left",
+                  }}
+                >
                   <thead>
-                    <tr style={{ borderBottom: "1px solid #252B36", color: "#8993A4", textAlign: "left" }}>
-                      <th style={{ padding: "10px 8px" }}>Resource</th>
-                      <th style={{ padding: "10px 8px" }}>Type</th>
-                      <th style={{ padding: "10px 8px" }}>Severity</th>
-                      <th style={{ padding: "10px 8px" }}>Remaining</th>
-                      <th style={{ padding: "10px 8px" }}>Status</th>
-                      <th style={{ padding: "10px 8px" }}>Affected Services</th>
+                    <tr
+                      style={{
+                        borderBottom: "1px solid var(--border-strong)",
+                        color: "var(--text-secondary)",
+                        fontSize: 11.5,
+                        textTransform: "uppercase",
+                      }}
+                    >
+                      <th style={{ padding: "10px 12px" }}>Status</th>
+                      <th style={{ padding: "10px 12px" }}>Resource</th>
+                      <th style={{ padding: "10px 12px" }}>Remaining</th>
+                      <th style={{ padding: "10px 12px" }}>Priority</th>
+                      <th style={{ padding: "10px 12px" }}>Impacted Services</th>
+                      <th style={{ padding: "10px 12px" }}>Recommended Action</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredResources.map((item) => {
-                      const badge = STATUS_STYLE[item.status] || STATUS_STYLE.ok;
+                    {filteredImpacts.map((item) => {
+                      const badge = statusBadgeStyle(item.status);
                       return (
-                        <tr key={item.resource_id} style={{ borderBottom: "1px solid #1B202B" }}>
-                          <td style={{ padding: "10px 8px", fontWeight: 600 }}>{item.resource_id}</td>
-                          <td style={{ padding: "10px 8px", color: "#8993A4" }}>{item.kind}</td>
-                          <td style={{ padding: "10px 8px", textTransform: "uppercase", fontSize: 11 }}>
-                            {item.severity}
-                          </td>
-                          <td style={{ padding: "10px 8px" }}>
-                            {item.days_remaining !== null ? `${item.days_remaining}d` : "n/a"}
-                          </td>
-                          <td style={{ padding: "10px 8px" }}>
+                        <tr
+                          key={item.resource_id}
+                          style={{ borderBottom: "1px solid var(--border-subtle)" }}
+                        >
+                          <td style={{ padding: "12px" }}>
                             <span
+                              className="mono"
                               style={{
-                                padding: "2px 8px",
-                                borderRadius: 999,
                                 fontSize: 11,
+                                fontWeight: 600,
+                                padding: "3px 8px",
+                                borderRadius: 6,
                                 background: badge.bg,
+                                color: badge.text,
                                 border: `1px solid ${badge.border}`,
-                                color: badge.color,
                               }}
                             >
-                              {badge.label}
+                              {String(item.status || "").toUpperCase()}
                             </span>
                           </td>
-                          <td style={{ padding: "10px 8px", color: "#8993A4" }}>
-                            {item.affected_services.map((s) => s.service_name).join(", ") || "-"}
+                          <td style={{ padding: "12px" }}>
+                            <div style={{ fontWeight: 600 }}>{item.resource_id}</div>
+                            <div className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                              {item.kind} · {item.owner || "—"}
+                            </div>
+                          </td>
+                          <td className="mono" style={{ padding: "12px", whiteSpace: "nowrap" }}>
+                            {formatDays(item.days_remaining)}
+                          </td>
+                          <td className="mono" style={{ padding: "12px" }}>
+                            {item.priority_score ?? "—"}
+                          </td>
+                          <td style={{ padding: "12px" }}>
+                            {Array.isArray(item.affected_services) &&
+                            item.affected_services.length > 0
+                              ? item.affected_services
+                                  .map((s) => `${s.service_name} (${s.impact})`)
+                                  .join(", ")
+                              : "No mapped services"}
+                          </td>
+                          <td style={{ padding: "12px", color: "var(--text-secondary)" }}>
+                            {item.renewal_hint || "—"}
                           </td>
                         </tr>
                       );
@@ -609,208 +820,257 @@ export default function App() {
                   </tbody>
                 </table>
               </div>
-            </section>
-          )}
+            )}
+          </SurfaceCard>
+        )}
 
-          {report && activeTab === "dependencies" && (
-            <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: 16 }}>
-              {serviceGraph.map((svc) => {
-                const isSelected = selectedServiceName === svc.name;
+        {activeTab === "graph" && (
+          <SurfaceCard
+            title="Dependency & Blast-Radius Map"
+            subtitle="Visualizing which services break when each upstream deadline lapses"
+          >
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+                gap: 14,
+              }}
+            >
+              {impacts.map((item) => {
+                const badge = statusBadgeStyle(item.status);
+                const deps = Array.isArray(item.affected_services) ? item.affected_services : [];
                 return (
                   <div
-                    key={svc.name}
-                    onClick={() => setSelectedServiceName(isSelected ? null : svc.name)}
+                    key={item.resource_id}
                     style={{
-                      background: "#11151D",
-                      border: isSelected ? "1px solid #668BFF" : "1px solid #252B36",
-                      borderRadius: 8,
-                      padding: 16,
-                      cursor: "pointer",
+                      padding: 14,
+                      borderRadius: 10,
+                      background: "var(--bg-subtle)",
+                      border: "1px solid var(--border-subtle)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
                     }}
                   >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      <strong style={{ fontSize: 15 }}>{svc.name}</strong>
-                      <span style={{ fontSize: 11, color: "#668BFF", textTransform: "uppercase" }}>
-                        {svc.criticality}
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "flex-start",
+                        gap: 8,
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: 14 }}>{item.resource_id}</div>
+                        <div className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                          {item.kind} · {formatDays(item.days_remaining)}
+                        </div>
+                      </div>
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 600,
+                          padding: "2px 7px",
+                          borderRadius: 6,
+                          background: badge.bg,
+                          color: badge.text,
+                          border: `1px solid ${badge.border}`,
+                        }}
+                      >
+                        {String(item.status || "").toUpperCase()}
                       </span>
                     </div>
-                    <div style={{ marginTop: 12, display: "grid", gap: 8 }}>
-                      {svc.deps.map((d) => {
-                        const badge = STATUS_STYLE[d.status] || STATUS_STYLE.ok;
-                        return (
-                          <div
-                            key={d.resource_id}
-                            style={{
-                              background: "#090B10",
-                              border: "1px solid #252B36",
-                              borderRadius: 6,
-                              padding: 10,
-                            }}
-                          >
-                            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-                              <span style={{ fontWeight: 600 }}>{d.resource_id}</span>
-                              <span style={{ color: badge.color }}>{badge.label}</span>
+
+                    <div
+                      style={{
+                        paddingLeft: 12,
+                        borderLeft: "2px solid var(--accent-border)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                      }}
+                    >
+                      {deps.length === 0 ? (
+                        <span style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                          No downstream services mapped
+                        </span>
+                      ) : (
+                        deps.map((d, i) => (
+                          <div key={`${item.resource_id}-${i}`} style={{ fontSize: 12.5 }}>
+                            <strong>{d.service_name}</strong>{" "}
+                            <span className="mono" style={{ color: "var(--accent)", fontSize: 11 }}>
+                              [{d.criticality}]
+                            </span>
+                            <div style={{ color: "var(--text-secondary)", fontSize: 12 }}>
+                              {d.impact}
                             </div>
-                            <div style={{ fontSize: 12, color: "#8993A4", marginTop: 4 }}>{d.impact}</div>
                           </div>
-                        );
-                      })}
+                        ))
+                      )}
                     </div>
                   </div>
                 );
               })}
-            </section>
-          )}
+            </div>
+          </SurfaceCard>
+        )}
 
-          {report && activeTab === "timeline" && (
-            <section style={{ background: "#11151D", border: "1px solid #252B36", borderRadius: 8, padding: 18 }}>
-              <h2 style={{ margin: "0 0 12px", fontSize: 15 }}>Upcoming Expiry &amp; Rotation Timeline</h2>
-              <div style={{ display: "grid", gap: 10 }}>
-                {impacts.map((item) => (
+        {activeTab === "history" && (
+          <SurfaceCard
+            title="DuckDB Snapshot History"
+            subtitle="Historical runs recorded by CLI or systemd timer"
+          >
+            {historyData.length === 0 ? (
+              <EmptyState text="No snapshots recorded yet. Run deadline-map status --db snapshots.duckdb to log snapshots." />
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {historyData.map((row, idx) => (
                   <div
-                    key={item.resource_id}
+                    key={row.id || row.recorded_at || idx}
+                    className="mono"
                     style={{
+                      padding: "11px 14px",
+                      borderRadius: 8,
+                      background: "var(--bg-subtle)",
+                      border: "1px solid var(--border-subtle)",
+                      fontSize: 12,
                       display: "flex",
                       justifyContent: "space-between",
-                      background: "#090B10",
-                      border: "1px solid #252B36",
-                      borderRadius: 6,
-                      padding: 12,
-                      fontSize: 13,
+                      alignItems: "center",
+                      gap: 12,
+                      flexWrap: "wrap",
                     }}
                   >
                     <span>
-                      <strong>{item.expires_on || "Pending probe"}</strong> — {item.resource_id} ({item.kind})
+                      {row.recorded_at || row.timestamp || row.as_of || `Snapshot #${idx + 1}`}
                     </span>
-                    <span style={{ color: "#8993A4" }}>
-                      {item.days_remaining !== null ? `${item.days_remaining} days` : "Offline"}
+                    <span style={{ color: "var(--text-secondary)" }}>
+                      health: {row.health_score ?? "—"} · window: {row.window_days ?? windowDays}d ·
+                      at risk: {row.services_at_risk_count ?? "—"}
                     </span>
                   </div>
                 ))}
               </div>
-            </section>
-          )}
+            )}
+          </SurfaceCard>
+        )}
 
-          {report && activeTab === "alerts" && (
-            <section style={{ background: "#11151D", border: "1px solid #252B36", borderRadius: 8, padding: 18 }}>
-              <h2 style={{ margin: "0 0 8px", fontSize: 15 }}>Alert Cadence &amp; Supported Channels</h2>
-              <p style={{ margin: "0 0 14px", fontSize: 13, color: "#8993A4" }}>
-                Triggers at 30, 14, 7, and 1 day(s) remaining or when expired. Backend notifier supports Slack,
-                Microsoft Teams, Telegram, Discord, and SMTP Email.
-              </p>
-              <div
+        {activeTab === "alerts" && (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(420px, 1fr))",
+              gap: 18,
+            }}
+          >
+            <SurfaceCard
+              title="Webhook & Alert Dispatch"
+              subtitle="Trigger alerts via POST /api/alerts/dispatch and preview formatted items"
+            >
+              <AlertDispatchButton
+                windowDays={windowDays}
+                offline={offline}
+                onDispatched={loadDashboard}
+              />
+            </SurfaceCard>
+
+            <SurfaceCard
+              title="Prometheus Metrics (/metrics)"
+              subtitle="Live gauge output scraped by Prometheus or node exporter textfile collector"
+            >
+              <pre
+                className="mono"
                 style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-                  gap: 12,
-                  marginBottom: 16,
+                  margin: 0,
+                  padding: 14,
+                  borderRadius: 8,
+                  background: "var(--bg-subtle)",
+                  border: "1px solid var(--border-subtle)",
+                  fontSize: 11.5,
+                  lineHeight: 1.5,
+                  overflowX: "auto",
+                  maxHeight: 360,
+                  color: "var(--text-secondary)",
                 }}
               >
-                {["Slack Webhook", "Microsoft Teams", "Telegram Bot", "Discord Webhook", "SMTP Email"].map((ch) => (
-                  <div
-                    key={ch}
-                    style={{ background: "#090B10", border: "1px solid #252B36", borderRadius: 6, padding: 12, fontSize: 13 }}
-                  >
-                    <strong>{ch}</strong>
-                  </div>
-                ))}
-              </div>
-              <AlertDispatchButton apiBase={API_BASE} windowDays={windowDays} offline={offline} />
-            </section>
-          )}
-
-          {report && activeTab === "logs" && (
-            <section style={{ background: "#11151D", border: "1px solid #252B36", borderRadius: 8, padding: 18 }}>
-              <h2 style={{ margin: "0 0 12px", fontSize: 15 }}>DuckDB Snapshot History</h2>
-              {historyItems.length === 0 ? (
-                <p style={{ margin: 0, fontSize: 13, color: "#8993A4" }}>
-                  No snapshots recorded yet. Run <code>deadline-map status --db snapshots.duckdb</code> and pass{" "}
-                  <code>--db</code> to <code>serve</code> to populate history.
-                </p>
-              ) : (
-                <div style={{ display: "grid", gap: 8, fontSize: 12 }}>
-                  {historyItems.map((row, idx) => (
-                    <div
-                      key={idx}
-                      style={{ background: "#090B10", border: "1px solid #252B36", borderRadius: 6, padding: 10 }}
-                    >
-                      <strong>{row.resource_id}</strong> · {row.status} · {row.days_remaining ?? "n/a"}d · score{" "}
-                      {row.priority_score}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          )}
-
-          {report && activeTab === "analytics" && (
-            <section style={{ background: "#11151D", border: "1px solid #252B36", borderRadius: 8, padding: 18 }}>
-              <h2 style={{ margin: "0 0 12px", fontSize: 15 }}>Priority Score &amp; Blast-Radius Distribution</h2>
-              <div style={{ display: "grid", gap: 10 }}>
-                {impacts.map((item) => (
-                  <div key={item.resource_id}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
-                      <span>
-                        {item.resource_id} ({item.affected_services.length} services)
-                      </span>
-                      <span style={{ color: "#668BFF" }}>{item.priority_score}</span>
-                    </div>
-                    <div
-                      style={{
-                        height: 8,
-                        background: "#090B10",
-                        borderRadius: 999,
-                        overflow: "hidden",
-                        border: "1px solid #252B36",
-                      }}
-                    >
-                      <div
-                        style={{
-                          width: `${Math.min(100, item.priority_score)}%`,
-                          height: "100%",
-                          background: "#668BFF",
-                        }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {report && activeTab === "settings" && (
-            <section
-              style={{
-                background: "#11151D",
-                border: "1px solid #252B36",
-                borderRadius: 8,
-                padding: 18,
-                display: "grid",
-                gap: 14,
-              }}
-            >
-              <h2 style={{ margin: "0 0 4px", fontSize: 15 }}>Runtime &amp; Probe Settings</h2>
-              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
-                <input type="checkbox" checked={offline} onChange={(e) => setOffline(e.target.checked)} />
-                Offline mode (skip live TLS, RDAP, and EOL external lookups; uncheck for live probes)
-              </label>
-              <div style={{ fontSize: 12, color: "#8993A4" }}>
-                API Base URL: <code style={{ color: "#E5E7EB" }}>{API_BASE}</code>
-              </div>
-            </section>
-          )}
-        </main>
-      </div>
+                {metricsText || "# Metrics endpoint not available or empty"}
+              </pre>
+            </SurfaceCard>
+          </div>
+        )}
+      </main>
     </div>
   );
 }
 
 function KpiCard({ label, value, sub, accent }) {
   return (
-    <div style={{ background: "#11151D", border: "1px solid #252B36", borderRadius: 8, padding: 16 }}>
-      <div style={{ fontSize: 11, color: "#8993A4", letterSpacing: "0.04em" }}>{label}</div>
-      <div style={{ fontSize: 28, fontWeight: 700, color: accent, marginTop: 6 }}>{value}</div>
-      <div style={{ fontSize: 12, color: "#8993A4", marginTop: 4 }}>{sub}</div>
+    <div
+      style={{
+        padding: "16px 18px",
+        borderRadius: 10,
+        background: "var(--bg-elevated)",
+        border: "1px solid var(--border-subtle)",
+        display: "flex",
+        flexDirection: "column",
+        gap: 4,
+      }}
+    >
+      <span style={{ fontSize: 12, color: "var(--text-secondary)", fontWeight: 500 }}>
+        {label}
+      </span>
+      <span
+        className="mono"
+        style={{ fontSize: 26, fontWeight: 700, color: accent || "var(--text-primary)" }}
+      >
+        {value}
+      </span>
+      <span style={{ fontSize: 12, color: "var(--text-muted)" }}>{sub}</span>
+    </div>
+  );
+}
+
+function SurfaceCard({ title, subtitle, children }) {
+  return (
+    <section
+      style={{
+        padding: 18,
+        borderRadius: 12,
+        background: "var(--bg-elevated)",
+        border: "1px solid var(--border-subtle)",
+        display: "flex",
+        flexDirection: "column",
+        gap: 14,
+      }}
+    >
+      <div>
+        <h2 style={{ margin: 0, fontSize: 16, fontWeight: 650 }}>{title}</h2>
+        {subtitle && (
+          <p style={{ margin: "3px 0 0", fontSize: 12.5, color: "var(--text-secondary)" }}>
+            {subtitle}
+          </p>
+        )}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function EmptyState({ text }) {
+  return (
+    <div
+      style={{
+        padding: "18px 14px",
+        borderRadius: 8,
+        background: "var(--bg-subtle)",
+        border: "1px dashed var(--border-strong)",
+        color: "var(--text-secondary)",
+        fontSize: 13,
+        textAlign: "center",
+      }}
+    >
+      {text}
     </div>
   );
 }

@@ -1,0 +1,67 @@
+:root {
+  --bg-canvas: #06080c;
+  --bg-surface: #0b0e14;
+  --bg-elevated: #10141d;
+  --bg-subtle: #151a26;
+  --border-subtle: rgba(102, 139, 255, 0.14);
+  --border-strong: rgba(102, 139, 255, 0.28);
+
+  --text-primary: #eef2ff;
+  --text-secondary: #9aa7c7;
+  --text-muted: #667394;
+
+  --accent: #668bff;
+  --accent-hover: #7c9dff;
+  --accent-deep: #3b5bdb;
+  --accent-soft: rgba(102, 139, 255, 0.14);
+  --accent-border: rgba(102, 139, 255, 0.36);
+  --on-accent: #06080c;
+
+  --crit-bg: rgba(239, 68, 68, 0.14);
+  --crit-text: #fca5a5;
+  --crit-border: rgba(239, 68, 68, 0.36);
+
+  --warn-bg: rgba(245, 158, 11, 0.14);
+  --warn-text: #fcd34d;
+  --warn-border: rgba(245, 158, 11, 0.35);
+
+  --ok-bg: rgba(34, 197, 94, 0.13);
+  --ok-text: #86efac;
+  --ok-border: rgba(34, 197, 94, 0.32);
+
+  --scrollbar-thumb: rgba(102, 139, 255, 0.24);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  min-height: 100%;
+  width: 100%;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+code,
+pre,
+.mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+}

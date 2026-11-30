@@ -1,78 +1,47 @@
-import { useState } from "react";
+import React, { useState } from "react";
 
-const BADGE_THEMES = {
-  CRITICAL: {
-    bg: "rgba(239,68,68,0.14)",
-    border: "#EF4444",
-    color: "#FCA5A5",
-  },
-  EXPIRED: {
-    bg: "rgba(239,68,68,0.14)",
-    border: "#EF4444",
-    color: "#FCA5A5",
-  },
-  WARNING: {
-    bg: "rgba(245,158,11,0.14)",
-    border: "#F59E0B",
-    color: "#FCD34D",
-  },
-  DEFAULT: {
-    bg: "rgba(102,139,255,0.14)",
-    border: "#668BFF",
-    color: "#93C5FD",
-  },
-};
-
-function parseAlertEntry(raw) {
-  const lines = String(raw)
+function parseAlertCard(rawText, index) {
+  const lines = String(rawText || "")
     .split("\n")
-    .map((line) => line.replace(/^-\s*/, "").trim())
+    .map((l) => l.trim())
     .filter(Boolean);
 
-  const header = lines[0] || "";
-  const headerMatch = header.match(
-    /^\[([A-Z]+)(?:\s*·\s*severity=([^\]]+))?\]\s*([^\s(]+)\s*\(([^)]+)\)\s*—\s*(.+)$/i
+  const header = lines[0] || `Alert #${index + 1}`;
+  const match = header.match(
+    /^\[([^\]]+)\]\s+([^\s(]+)\s*\(([^)]+)\)\s*[—-]\s*(.+)$/
   );
 
-  let level = "DEFAULT";
-  let severity = "";
-  let resourceId = header;
-  let kind = "";
-  let timing = "";
-
-  if (headerMatch) {
-    level = headerMatch[1].toUpperCase();
-    severity = headerMatch[2] || "";
-    resourceId = headerMatch[3];
-    kind = headerMatch[4];
-    timing = headerMatch[5];
-  }
+  const badge = match ? match[1] : "ALERT";
+  const resourceId = match ? match[2] : header;
+  const kind = match ? match[3] : "resource";
+  const timing = match ? match[4] : "";
 
   let owner = "";
   let priority = "";
   let breaks = "";
   let action = "";
-  const extraLines = [];
 
   for (const line of lines.slice(1)) {
     if (line.startsWith("Owner:")) {
       const parts = line.split("|").map((p) => p.trim());
-      owner = parts[0].replace(/^Owner:\s*/, "");
-      if (parts[1]?.startsWith("Priority:")) {
-        priority = parts[1].replace(/^Priority:\s*/, "");
-      }
+      owner = parts[0].replace(/^Owner:\s*/i, "");
+      const prioPart = parts.find((p) => p.toLowerCase().startsWith("priority:"));
+      if (prioPart) priority = prioPart.replace(/^Priority:\s*/i, "");
     } else if (line.startsWith("Breaks:")) {
-      breaks = line.replace(/^Breaks:\s*/, "");
-    } else if (line.startsWith("Recommended action:")) {
-      action = line.replace(/^Recommended action:\s*/, "");
-    } else {
-      extraLines.push(line);
+      breaks = line.replace(/^Breaks:\s*/i, "");
+    } else if (line.toLowerCase().startsWith("recommended action:")) {
+      action = line.replace(/^Recommended action:\s*/i, "");
     }
   }
 
+  const isCritical =
+    badge.toUpperCase().includes("CRITICAL") ||
+    badge.toUpperCase().includes("EXPIRED") ||
+    badge.toUpperCase().includes("ERROR");
+
   return {
-    level,
-    severity,
+    id: `${resourceId}-${index}`,
+    badge,
     resourceId,
     kind,
     timing,
@@ -80,314 +49,201 @@ function parseAlertEntry(raw) {
     priority,
     breaks,
     action,
-    extraLines,
-    isStructured: Boolean(headerMatch),
+    isCritical,
   };
 }
 
-export function AlertDispatchButton({
-  apiBase = "",
+export default function AlertDispatchButton({
   windowDays = 14,
   offline = true,
+  onDispatched,
   compact = false,
 }) {
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
 
   async function handleSendAlert() {
     setLoading(true);
-    setError("");
-
+    setError(null);
     try {
       const params = new URLSearchParams({
         window: String(windowDays),
-        offline: String(offline),
+        offline: String(Boolean(offline)),
       });
-      const response = await fetch(`${apiBase}/api/alerts/dispatch?${params.toString()}`, {
+      const res = await fetch(`/api/alerts/dispatch?${params.toString()}`, {
         method: "POST",
       });
-
-      if (!response.ok) {
-        const text = await response.text();
-        throw new Error(text || `Dispatch endpoint returned ${response.status}`);
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(text || `HTTP ${res.status}`);
       }
-
-      const data = await response.json();
+      const data = await res.json();
       setResult(data);
+      if (typeof onDispatched === "function") {
+        onDispatched(data);
+      }
     } catch (err) {
-      setError(err.message || "Failed to dispatch alerts");
+      setError(err?.message || "Failed to dispatch alert");
     } finally {
       setLoading(false);
     }
   }
 
-  if (compact) {
-    return (
-      <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-        <button
-          type="button"
-          onClick={handleSendAlert}
-          disabled={loading}
-          style={{
-            background: "rgba(102,139,255,0.16)",
-            color: "#E5E7EB",
-            border: "1px solid rgba(102,139,255,0.45)",
-            borderRadius: 6,
-            padding: "6px 12px",
-            fontSize: 12,
-            fontWeight: 600,
-            cursor: loading ? "not-allowed" : "pointer",
-            opacity: loading ? 0.65 : 1,
-          }}
-        >
-          {loading ? "Sending..." : "Send Test Alert"}
-        </button>
-        {result && (
-          <span
-            style={{
-              fontSize: 11,
-              fontWeight: 600,
-              padding: "2px 8px",
-              borderRadius: 999,
-              background: "rgba(34,197,94,0.14)",
-              border: "1px solid #22C55E",
-              color: "#86EFAC",
-            }}
-          >
-            Sent: {result.sent_count}
-          </span>
-        )}
-        {error && (
-          <span style={{ fontSize: 12, color: "#FCA5A5" }}>
-            Alert error
-          </span>
-        )}
-      </div>
-    );
-  }
-
-  const parsedEntries = Array.isArray(result?.channels)
-    ? result.channels.map(parseAlertEntry)
+  const parsedCards = Array.isArray(result?.sent_messages)
+    ? result.sent_messages.map(parseAlertCard)
     : [];
 
   return (
-    <div
-      style={{
-        background: "#090B10",
-        border: "1px solid #252B36",
-        borderRadius: 8,
-        padding: 16,
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: 12,
-          flexWrap: "wrap",
-        }}
-      >
-        <div>
-          <div style={{ fontSize: 14, fontWeight: 600 }}>Dispatch Test Alert Now</div>
-          <div style={{ fontSize: 12, color: "#8993A4", marginTop: 2 }}>
-            Posts to <code>/api/alerts/dispatch</code> with <code>window={windowDays}</code> and{" "}
-            <code>offline={String(offline)}</code> using <code>.env</code> / environment variables.
-          </div>
-        </div>
-
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
         <button
           type="button"
           onClick={handleSendAlert}
           disabled={loading}
           style={{
-            background: "#668BFF",
-            color: "#090B10",
-            border: "none",
-            borderRadius: 6,
-            padding: "8px 14px",
-            fontSize: 12,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 8,
+            padding: compact ? "7px 13px" : "9px 15px",
+            borderRadius: 8,
+            border: "1px solid var(--accent-border)",
+            background: loading ? "var(--accent-deep)" : "var(--accent)",
+            color: "var(--on-accent)",
+            fontSize: compact ? 12.5 : 13.5,
             fontWeight: 600,
-            cursor: loading ? "not-allowed" : "pointer",
-            opacity: loading ? 0.65 : 1,
+            cursor: loading ? "wait" : "pointer",
           }}
         >
-          {loading ? "Sending Alert..." : "Send Test Alert"}
+          <span>{loading ? "Dispatching..." : "Send Test Alert"}</span>
         </button>
+
+        {result && !compact && (
+          <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+            Dispatched {result.dispatched_count ?? parsedCards.length} alert(s)
+          </span>
+        )}
       </div>
 
       {error && (
         <div
           role="alert"
           style={{
-            marginTop: 12,
             padding: "10px 12px",
-            borderRadius: 6,
-            background: "rgba(239,68,68,0.14)",
-            border: "1px solid #EF4444",
-            color: "#FCA5A5",
-            fontSize: 12,
+            borderRadius: 8,
+            background: "var(--crit-bg)",
+            border: "1px solid var(--crit-border)",
+            color: "var(--crit-text)",
+            fontSize: 12.5,
           }}
         >
           {error}
         </div>
       )}
 
-      {result && (
-        <div style={{ marginTop: 14 }}>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              paddingBottom: 10,
-              marginBottom: 12,
-              borderBottom: "1px solid #252B36",
-            }}
-          >
-            <span style={{ fontSize: 12, color: "#8993A4", fontWeight: 600, letterSpacing: "0.03em" }}>
-              DISPATCHED PAYLOADS
-            </span>
-            <span
+      {!compact && result && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {parsedCards.length === 0 ? (
+            <div
               style={{
-                fontSize: 12,
-                fontWeight: 600,
-                padding: "2px 10px",
-                borderRadius: 999,
-                background: "rgba(102,139,255,0.16)",
-                border: "1px solid rgba(102,139,255,0.45)",
-                color: "#93C5FD",
+                padding: "12px 14px",
+                borderRadius: 8,
+                background: "var(--bg-subtle)",
+                border: "1px solid var(--border-subtle)",
+                color: "var(--text-secondary)",
+                fontSize: 13,
               }}
             >
-              {result.sent_count} Alert{result.sent_count === 1 ? "" : "s"} Sent
-            </span>
-          </div>
-
-          {parsedEntries.length > 0 ? (
-            <div style={{ display: "grid", gap: 10 }}>
-              {parsedEntries.map((item, idx) => {
-                const theme = BADGE_THEMES[item.level] || BADGE_THEMES.DEFAULT;
-                return (
-                  <div
-                    key={idx}
-                    style={{
-                      background: "#11151D",
-                      border: "1px solid #252B36",
-                      borderLeft: `3px solid ${theme.border}`,
-                      borderRadius: 7,
-                      padding: "12px 14px",
-                      display: "grid",
-                      gap: 8,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        flexWrap: "wrap",
-                        gap: 8,
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                        <span
-                          style={{
-                            padding: "2px 8px",
-                            borderRadius: 999,
-                            fontSize: 11,
-                            fontWeight: 700,
-                            background: theme.bg,
-                            border: `1px solid ${theme.border}`,
-                            color: theme.color,
-                          }}
-                        >
-                          {item.level}
-                        </span>
-                        <span style={{ fontSize: 14, fontWeight: 600, color: "#E5E7EB" }}>
-                          {item.resourceId}
-                        </span>
-                        {item.kind && (
-                          <span
-                            style={{
-                              fontSize: 11,
-                              color: "#8993A4",
-                              background: "#090B10",
-                              border: "1px solid #252B36",
-                              borderRadius: 4,
-                              padding: "1px 6px",
-                            }}
-                          >
-                            {item.kind}
-                          </span>
-                        )}
-                      </div>
-
-                      <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 12 }}>
-                        {item.timing && (
-                          <span style={{ color: theme.color, fontWeight: 600 }}>{item.timing}</span>
-                        )}
-                        {item.priority && (
-                          <span style={{ color: "#8993A4" }}>Priority {item.priority}</span>
-                        )}
-                      </div>
-                    </div>
-
-                    {(item.owner || item.severity) && (
-                      <div style={{ fontSize: 12, color: "#8993A4" }}>
-                        {item.owner && (
-                          <>
-                            Owner: <span style={{ color: "#E5E7EB" }}>{item.owner}</span>
-                          </>
-                        )}
-                        {item.owner && item.severity && " · "}
-                        {item.severity && (
-                          <>
-                            Severity: <span style={{ color: "#E5E7EB" }}>{item.severity}</span>
-                          </>
-                        )}
-                      </div>
-                    )}
-
-                    {item.breaks && (
-                      <div style={{ fontSize: 12, color: "#8993A4" }}>
-                        Breaks: <span style={{ color: "#FCA5A5" }}>{item.breaks}</span>
-                      </div>
-                    )}
-
-                    {item.action && (
-                      <div
-                        style={{
-                          fontSize: 12,
-                          color: "#93C5FD",
-                          background: "rgba(102,139,255,0.08)",
-                          border: "1px solid rgba(102,139,255,0.25)",
-                          borderRadius: 5,
-                          padding: "6px 10px",
-                        }}
-                      >
-                        <strong>Recommended action:</strong> {item.action}
-                      </div>
-                    )}
-
-                    {item.extraLines.map((extra, extraIdx) => (
-                      <div key={extraIdx} style={{ fontSize: 12, color: "#8993A4" }}>
-                        {extra}
-                      </div>
-                    ))}
-                  </div>
-                );
-              })}
+              No deadlines matched the current alert thresholds for window={windowDays}d.
             </div>
           ) : (
-            <div style={{ fontSize: 12, color: "#8993A4" }}>
-              No alert payloads triggered for the current window/configuration.
-            </div>
+            parsedCards.map((card) => (
+              <div
+                key={card.id}
+                style={{
+                  padding: "12px 14px",
+                  borderRadius: 8,
+                  background: "var(--bg-subtle)",
+                  border: "1px solid var(--border-subtle)",
+                  borderLeft: `4px solid ${
+                    card.isCritical ? "var(--crit-text)" : "var(--warn-text)"
+                  }`,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <span
+                      className="mono"
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 600,
+                        padding: "2px 7px",
+                        borderRadius: 6,
+                        background: card.isCritical ? "var(--crit-bg)" : "var(--warn-bg)",
+                        color: card.isCritical ? "var(--crit-text)" : "var(--warn-text)",
+                        border: `1px solid ${
+                          card.isCritical ? "var(--crit-border)" : "var(--warn-border)"
+                        }`,
+                      }}
+                    >
+                      {card.badge}
+                    </span>
+                    <strong style={{ fontSize: 13.5 }}>{card.resourceId}</strong>
+                    <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                      ({card.kind})
+                    </span>
+                  </div>
+                  {card.timing && (
+                    <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                      {card.timing}
+                    </span>
+                  )}
+                </div>
+
+                {(card.owner || card.priority) && (
+                  <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                    {card.owner && <span>Owner: {card.owner}</span>}
+                    {card.owner && card.priority && <span> · </span>}
+                    {card.priority && <span className="mono">Priority: {card.priority}</span>}
+                  </div>
+                )}
+
+                {card.breaks && (
+                  <div style={{ fontSize: 12.5 }}>
+                    <strong>Breaks:</strong> {card.breaks}
+                  </div>
+                )}
+
+                {card.action && (
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: 11.5,
+                      padding: "7px 10px",
+                      borderRadius: 6,
+                      background: "var(--bg-elevated)",
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    Action: {card.action}
+                  </div>
+                )}
+              </div>
+            ))
           )}
         </div>
       )}
     </div>
   );
 }
-
-export default AlertDispatchButton;
