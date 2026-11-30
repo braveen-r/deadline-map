@@ -10,4 +10,6 @@ ExecStart=%h/Projects/deadline-map/.venv/bin/deadline-map status \
   --file %h/Projects/deadline-map/examples/deadlines.yml \
   --window 14 \
   --db %h/.local/share/deadline-map/snapshots.duckdb \
-  --metrics-out %h/.local/share/deadline-map/metrics.prom
+  --metrics-out %h/.local/share/deadline-map/metrics.prom \
+  --alert \
+  --env-file %h/Projects/deadline-map/.env
